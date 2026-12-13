@@ -17,6 +17,9 @@ pub struct Record {
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Database {
+    // Older files are demo data. Linked IDs can overlap across auth providers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth_project: Option<String>,
     pub drivers: BTreeMap<String, Driver>,
     pub warehouses: BTreeMap<String, BTreeMap<String, Warehouse>>,
     pub orders: Vec<Record>,
@@ -83,12 +86,25 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn open(path: PathBuf, roads: Roads, fixed_time: Option<Time>) -> io::Result<Arc<Self>> {
+    pub fn open(
+        path: PathBuf,
+        roads: Roads,
+        fixed_time: Option<Time>,
+        auth_project: Option<String>,
+    ) -> io::Result<Arc<Self>> {
         let mut db: Database = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Database::default(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Database {
+                auth_project: auth_project.clone(),
+                ..Database::default()
+            },
             Err(e) => return Err(e),
         };
+        if db.auth_project != auth_project {
+            return Err(io::Error::other(
+                "This data file belongs to a different auth configuration. Use a separate WAYPOINT_DATA path.",
+            ));
+        }
         let now = fixed_time.unwrap_or_else(Utc::now);
         if !db.orders.is_empty() {
             db.expire(now);

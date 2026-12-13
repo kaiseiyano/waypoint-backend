@@ -1,4 +1,5 @@
 use crate::{
+    auth::{Account, Auth, AuthError},
     model::*,
     spatial::{Condition, Roads},
     store::{Record, Store, WriteError},
@@ -14,40 +15,26 @@ use axum::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tower_http::cors::{AllowOrigin, CorsLayer};
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Account {
-    Shipper(String),
-    Driver(String),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Config {
-    accounts: BTreeMap<String, Account>,
-    #[serde(default)]
-    conditions: Vec<Condition>,
-}
 
 #[derive(Clone)]
 struct App {
     store: Arc<Store>,
-    accounts: Arc<BTreeMap<String, Account>>,
+    auth: Arc<Auth>,
 }
 
 pub fn router(
     path: PathBuf,
-    config: Config,
+    conditions: Vec<Condition>,
     now: Option<Time>,
+    auth: Auth,
 ) -> Result<Router, Box<dyn std::error::Error>> {
-    let store = Store::open(path, Roads::new(config.conditions)?, now)?;
+    let store = Store::open(path, Roads::new(conditions)?, now, auth.project())?;
     store.start_expiry();
     let app = App {
         store,
-        accounts: Arc::new(config.accounts),
+        auth: Arc::new(auth),
     };
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
@@ -124,21 +111,43 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn account<'a>(parts: &Parts, app: &'a App) -> Result<&'a Account, ApiError> {
-    parts
-        .headers
-        .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.split_once(' '))
-        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty())
-        .and_then(|(_, token)| app.accounts.get(token))
-        .ok_or_else(|| {
-            ApiError(
+impl From<AuthError> for ApiError {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::Unauthorized => Self(
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
                 "Provide a valid bearer token.".into(),
-            )
-        })
+            ),
+            AuthError::Forbidden => Self(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "A driver or shipper role is required.".into(),
+            ),
+            AuthError::Unavailable => Self(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "auth_unavailable",
+                "We couldn't verify your account. Please try again.".into(),
+            ),
+        }
+    }
+}
+
+async fn account(parts: &Parts, app: &App) -> Result<Account, AuthError> {
+    let mut headers = parts.headers.get_all(header::AUTHORIZATION).iter();
+    let (scheme, token) = headers
+        .next()
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.split_once(' '))
+        .ok_or(AuthError::Unauthorized)?;
+    if headers.next().is_some()
+        || !scheme.eq_ignore_ascii_case("Bearer")
+        || token.is_empty()
+        || token.contains([',', ' ', '\t'])
+    {
+        return Err(AuthError::Unauthorized);
+    }
+    app.auth.account(token).await
 }
 
 struct Shipper(String);
@@ -147,8 +156,8 @@ struct DriverId(String);
 impl FromRequestParts<App> for Shipper {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
-        match account(parts, app)? {
-            Account::Shipper(id) => Ok(Self(id.clone())),
+        match account(parts, app).await? {
+            Account::Shipper(id) => Ok(Self(id)),
             _ => Err(ApiError(
                 StatusCode::FORBIDDEN,
                 "forbidden",
@@ -160,8 +169,8 @@ impl FromRequestParts<App> for Shipper {
 impl FromRequestParts<App> for DriverId {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
-        match account(parts, app)? {
-            Account::Driver(id) => Ok(Self(id.clone())),
+        match account(parts, app).await? {
+            Account::Driver(id) => Ok(Self(id)),
             _ => Err(ApiError(
                 StatusCode::FORBIDDEN,
                 "forbidden",
