@@ -1,0 +1,9 @@
+{
+  "accounts": {
+    "shipper-demo": { "shipper": "S-01" },
+    "shipper-2": { "shipper": "S-02" },
+    "driver-demo": { "driver": "D-01" },
+    "driver-2": { "driver": "D-02" }
+  },
+  "conditions": []
+}
