@@ -1,0 +1,689 @@
+openapi: 3.1.0
+info:
+  title: Waypoint Delivery API
+  version: 0.2.0
+  description: |
+    Shippers register packages and warehouse vacancies. Drivers provide their
+    truck capacity, location and availability. The token identifies the caller.
+    Each operation is restricted to its tagged role and the caller's own records.
+
+    The backend joins these inputs with road and risk data using its internal
+    spatio-temporal IDs. It chooses the delivery method, assigns drivers and
+    publishes complete trips. Changes to any input trigger automatic replanning
+    of affected work. All timestamps are UTC with a Z suffix.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Shippers
+    description: Register and track deliveries and maintain warehouse availability.
+  - name: Drivers
+    description: Maintain availability and receive published schedules.
+
+paths:
+  /bookings:
+    post:
+      tags: [Shippers]
+      operationId: createBooking
+      summary: Register a package for automatic planning
+      description: |
+        A booking is a single load with a pickup and a final delivery.
+        Use a registered warehouse ID or enter a place at each end.
+        A valid booking can be accepted before a feasible trip is available.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingInput'
+            example:
+              cargo: Peaches
+              pallets: 1
+              dimensionsCm: {length: 110, width: 110, height: 95}
+              pickup: {warehouseId: WH-hakusan}
+              dropoff: {name: Niigata market, lngLat: [139.036, 37.916]}
+              readyAt: '2026-12-12T05:00:00Z'
+              deliverBy: '2026-12-12T12:00:00Z'
+              chilled: false
+      responses:
+        '201':
+          description: Booking stored. Follow Location for planning updates.
+          headers:
+            Location:
+              required: true
+              schema: {type: string, format: uri-reference}
+              example: /api/v1/bookings/B-0467
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingSummary'
+              example: {id: B-0467, cargo: Peaches, status: pending}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/InvalidInput'
+        default:
+          $ref: '#/components/responses/Error'
+    get:
+      tags: [Shippers]
+      operationId: listBookings
+      summary: List the shipper's registered loads
+      responses:
+        '200':
+          description: Summaries ordered by registration time, newest first. Use getBooking for details.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BookingSummary'
+              example:
+                - {id: B-0467, cargo: Peaches, status: scheduled}
+                - {id: B-0317, cargo: Apples, status: unassigned}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /bookings/{bookingId}:
+    get:
+      tags: [Shippers]
+      operationId: getBooking
+      summary: Read a booking and its latest planning result
+      description: Only this load's times are visible to its shipper on a shared trip.
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Id'
+          example: B-0467
+      responses:
+        '200':
+          description: Registered load with its current status, scheduled times or reason for non-assignment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+              example:
+                id: B-0467
+                load:
+                  cargo: Peaches
+                  pallets: 1
+                  dimensionsCm: {length: 110, width: 110, height: 95}
+                  pickup: {warehouseId: WH-hakusan}
+                  dropoff: {name: Niigata market, lngLat: [139.036, 37.916]}
+                  readyAt: '2026-12-12T05:00:00Z'
+                  deliverBy: '2026-12-12T12:00:00Z'
+                  chilled: false
+                status: scheduled
+                assignment:
+                  method: waypoint
+                  pickupAt: '2026-12-12T06:55:00Z'
+                  dropoffAt: '2026-12-12T10:50:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /warehouses:
+    get:
+      tags: [Shippers]
+      operationId: listWarehouses
+      summary: List the shipper's warehouses for selection or editing
+      responses:
+        '200':
+          description: Warehouses sorted by ID, including the submitted vacancy windows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Warehouse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /warehouses/{warehouseId}:
+    put:
+      tags: [Shippers]
+      operationId: putWarehouse
+      summary: Register or replace a warehouse and its vacancy windows
+      parameters:
+        - name: warehouseId
+          in: path
+          required: true
+          description: Stable warehouse code chosen by the shipper, unique within its account.
+          schema:
+            $ref: '#/components/schemas/Id'
+          example: WH-hakusan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/WarehouseInput'
+              unevaluatedProperties: false
+            example:
+              place: {name: Hakusan base, lngLat: [137.341, 36.765]}
+              capacityPallets: 80
+              vacancies:
+                - startsAt: '2026-12-12T04:00:00Z'
+                  endsAt: '2026-12-12T09:00:00Z'
+                  availablePallets: 12.5
+      responses:
+        '201':
+          description: Warehouse registered.
+        '204':
+          description: Warehouse replaced.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/InvalidInput'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /drivers/me:
+    get:
+      tags: [Drivers]
+      operationId: getDriver
+      summary: Read my truck and shift details for editing
+      responses:
+        '200':
+          description: Current planning inputs. Live location is omitted off shift.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Driver'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      tags: [Drivers]
+      operationId: updateDriver
+      summary: Register or replace my truck and shift details
+      description: Supply all active and future shifts. An empty array clears availability.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Driver'
+            example:
+              truckType: dry
+              capacityPallets: 16
+              availability:
+                - startsAt: '2026-12-12T05:30:00Z'
+                  endsAt: '2026-12-12T12:30:00Z'
+                  startPlace: {name: Kanazawa depot, lngLat: [136.656, 36.578]}
+              location: {lngLat: [136.656, 36.578], observedAt: '2026-12-12T05:35:00Z'}
+      responses:
+        '201':
+          description: Driver details registered.
+        '204':
+          description: Driver details replaced.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/InvalidInput'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /drivers/me/schedule:
+    get:
+      tags: [Drivers]
+      operationId: getDriverSchedule
+      summary: Get my complete schedule or wait for an update
+      description: |
+        Omit after for an immediate snapshot of all active and upcoming trips.
+        To receive changes, repeat with after set to the last revision. If the
+        schedule has changed, the server returns the entire new snapshot.
+        Otherwise it waits up to 25 seconds for a change. Replace the old
+        schedule on every 200, including when a trip is removed or reassigned.
+      parameters:
+        - name: after
+          in: query
+          description: Last schedule revision received for this driver.
+          schema:
+            $ref: '#/components/schemas/Revision'
+          example: 6
+      responses:
+        '200':
+          description: Trips in departure order. An empty trips array means no assignments.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverSchedule'
+              examples:
+                conventional:
+                  $ref: '#/components/examples/ConventionalSchedule'
+                waypoint:
+                  $ref: '#/components/examples/WaypointSchedule'
+                empty:
+                  value: {revision: 8, trips: []}
+        '204':
+          description: No change before timeout. Keep the current schedule and repeat with the same revision.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Error'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  responses:
+    NotFound:
+      description: No such record for this account.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    InvalidInput:
+      description: The submitted data failed validation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example: {code: invalid_window, message: The time window must end after it starts.}
+    Unauthorized:
+      description: Missing or invalid access token.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    Forbidden:
+      description: This role cannot use the operation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    Error:
+      description: Malformed request (400) or service error (5xx).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+
+  schemas:
+    ApiError:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string, description: Stable machine-readable error code.}
+        message: {type: string}
+        field: {type: string, format: json-pointer, description: Pointer to the invalid field.}
+    Id:
+      type: string
+      minLength: 1
+    Timestamp:
+      type: string
+      format: date-time
+      pattern: 'Z$'
+      example: '2026-12-12T06:00:00Z'
+    LngLat:
+      description: WGS84 longitude and latitude, in that order, in decimal degrees.
+      type: array
+      minItems: 2
+      maxItems: 2
+      prefixItems:
+        - {type: number, minimum: -180, maximum: 180}
+        - {type: number, minimum: -90, maximum: 90}
+    Place:
+      type: object
+      additionalProperties: false
+      required: [name, lngLat]
+      properties:
+        name: {type: string, minLength: 1}
+        lngLat:
+          $ref: '#/components/schemas/LngLat'
+    BookingLocation:
+      description: Reference one of the shipper's warehouses or provide a named location.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [warehouseId]
+          properties:
+            warehouseId:
+              $ref: '#/components/schemas/Id'
+        - $ref: '#/components/schemas/Place'
+    TimeWindow:
+      type: object
+      description: Inclusive start and exclusive end. endsAt must be later than startsAt.
+      required: [startsAt, endsAt]
+      properties:
+        startsAt:
+          $ref: '#/components/schemas/Timestamp'
+        endsAt:
+          $ref: '#/components/schemas/Timestamp'
+    Pallets:
+      type: number
+      exclusiveMinimum: 0
+      description: Positive quantity in pallets, including fractional pallets.
+    Driver:
+      type: object
+      additionalProperties: false
+      required: [truckType, capacityPallets, availability]
+      properties:
+        truckType: {type: string, enum: [dry, chilled]}
+        capacityPallets:
+          $ref: '#/components/schemas/Pallets'
+        availability:
+          type: array
+          description: Non-overlapping shifts and the planned starting place for each shift.
+          items:
+            unevaluatedProperties: false
+            allOf:
+              - $ref: '#/components/schemas/TimeWindow'
+              - type: object
+                required: [startPlace]
+                properties:
+                  startPlace:
+                    $ref: '#/components/schemas/Place'
+        location:
+          type: object
+          description: Optional current position, only accepted and exposed on shift.
+          additionalProperties: false
+          required: [lngLat, observedAt]
+          properties:
+            lngLat:
+              $ref: '#/components/schemas/LngLat'
+            observedAt:
+              $ref: '#/components/schemas/Timestamp'
+    WarehouseInput:
+      type: object
+      required: [place, capacityPallets, vacancies]
+      properties:
+        place:
+          $ref: '#/components/schemas/Place'
+        capacityPallets:
+          $ref: '#/components/schemas/Pallets'
+        vacancies:
+          type: array
+          description: Non-overlapping windows of free storage. Zero space is available outside them.
+          items:
+            unevaluatedProperties: false
+            allOf:
+              - $ref: '#/components/schemas/TimeWindow'
+              - type: object
+                required: [availablePallets]
+                properties:
+                  availablePallets:
+                    type: number
+                    minimum: 0
+                    description: Free pallet spaces, at most capacityPallets.
+    Warehouse:
+      allOf:
+        - $ref: '#/components/schemas/WarehouseInput'
+        - type: object
+          required: [warehouseId]
+          properties:
+            warehouseId:
+              $ref: '#/components/schemas/Id'
+    BookingInput:
+      type: object
+      additionalProperties: false
+      description: One package or load. readyAt must precede deliverBy.
+      required: [cargo, pallets, dimensionsCm, pickup, dropoff, readyAt, deliverBy, chilled]
+      properties:
+        cargo: {type: string, minLength: 1}
+        pallets:
+          $ref: '#/components/schemas/Pallets'
+        dimensionsCm:
+          type: object
+          description: Outside dimensions of the packed load in centimeters.
+          additionalProperties: false
+          required: [length, width, height]
+          properties:
+            length: {type: number, exclusiveMinimum: 0}
+            width: {type: number, exclusiveMinimum: 0}
+            height: {type: number, exclusiveMinimum: 0}
+        pickup:
+          $ref: '#/components/schemas/BookingLocation'
+        dropoff:
+          $ref: '#/components/schemas/BookingLocation'
+        readyAt:
+          $ref: '#/components/schemas/Timestamp'
+        deliverBy:
+          $ref: '#/components/schemas/Timestamp'
+        chilled: {type: boolean, description: Requires a chilled truck.}
+    BookingSummary:
+      type: object
+      additionalProperties: false
+      required: [id, cargo, status]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        cargo: {type: string}
+        status: {type: string, enum: [pending, scheduled, unassigned]}
+    Booking:
+      type: object
+      unevaluatedProperties: false
+      description: |
+        Pending means planning is in progress. Scheduled times come from the
+        published trip. An unassigned load can be retried when inputs change.
+      required: [id, load]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        load:
+          $ref: '#/components/schemas/BookingInput'
+      oneOf:
+        - type: object
+          required: [status]
+          properties:
+            status: {type: string, const: pending}
+        - type: object
+          required: [status, assignment]
+          properties:
+            status: {type: string, const: scheduled}
+            assignment:
+              type: object
+              required: [method, pickupAt, dropoffAt]
+              properties:
+                method:
+                  $ref: '#/components/schemas/DeliveryMethod'
+                pickupAt:
+                  $ref: '#/components/schemas/Timestamp'
+                dropoffAt:
+                  $ref: '#/components/schemas/Timestamp'
+        - type: object
+          required: [status, reason]
+          properties:
+            status: {type: string, const: unassigned}
+            reason: {type: string, minLength: 1, example: No suitable driver is available during the requested window.}
+    DeliveryMethod:
+      type: string
+      enum: [conventional, waypoint]
+      description: The planner chooses a direct trip or a trip with intermediate loading or unloading.
+    Stop:
+      type: object
+      additionalProperties: false
+      required: [id, place, arrivesAt, departsAt, actions]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        place:
+          $ref: '#/components/schemas/Place'
+        arrivesAt:
+          $ref: '#/components/schemas/Timestamp'
+        departsAt:
+          $ref: '#/components/schemas/Timestamp'
+        actions:
+          type: array
+          minItems: 1
+          description: Perform in order. Each bookingId refers to an entry in the trip's loads.
+          items:
+            type: object
+            additionalProperties: false
+            required: [type, bookingId]
+            properties:
+              type: {type: string, enum: [load, unload]}
+              bookingId:
+                $ref: '#/components/schemas/Id'
+        incomingLeg:
+          type: object
+          description: Travel from the previous stop, excluding waiting and handling.
+          additionalProperties: false
+          required: [distanceMeters, travelSeconds]
+          properties:
+            distanceMeters: {type: integer, minimum: 0}
+            travelSeconds: {type: integer, minimum: 0}
+    ScheduledTrip:
+      type: object
+      additionalProperties: false
+      description: |
+        Stops are in driving order. Load at the first stop and unload at the last.
+        Intermediate stops can combine both operations. Each load must be picked
+        up before delivery. The truck stays within capacity and finishes empty.
+      required: [id, method, loads, stops]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        method:
+          $ref: '#/components/schemas/DeliveryMethod'
+        loads:
+          type: object
+          description: Cargo details keyed by booking ID, shared by the load and unload instructions.
+          minProperties: 1
+          propertyNames:
+            $ref: '#/components/schemas/Id'
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            required: [cargo, pallets]
+            properties:
+              cargo: {type: string, minLength: 1}
+              pallets:
+                $ref: '#/components/schemas/Pallets'
+        stops:
+          type: array
+          minItems: 2
+          items:
+            $ref: '#/components/schemas/Stop'
+      if: {properties: {method: {const: conventional}}}
+      then:
+        additionalProperties: true
+        properties:
+          stops:
+            maxItems: 2
+            prefixItems:
+              - $ref: '#/components/schemas/OriginRules'
+              - required: [incomingLeg]
+                additionalProperties: true
+                properties:
+                  actions:
+                    items: {additionalProperties: true, properties: {type: {const: unload}}}
+      else:
+        additionalProperties: true
+        properties:
+          stops:
+            minItems: 3
+            prefixItems:
+              - $ref: '#/components/schemas/OriginRules'
+            items: {required: [incomingLeg]}
+    OriginRules:
+      description: The first stop has no incoming leg and only loads cargo.
+      type: object
+      not: {required: [incomingLeg]}
+      additionalProperties: true
+      properties:
+        actions:
+          items: {additionalProperties: true, properties: {type: {const: load}}}
+    Revision:
+      type: integer
+      minimum: 0
+      description: Increases with every change to the driver's published schedule.
+    DriverSchedule:
+      type: object
+      additionalProperties: false
+      required: [revision, trips]
+      properties:
+        revision:
+          $ref: '#/components/schemas/Revision'
+        trips:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScheduledTrip'
+
+  examples:
+    ConventionalSchedule:
+      summary: Deliver five pallets directly from Kanazawa to Nagaoka
+      value:
+        revision: 3
+        trips:
+          - id: T-107
+            method: conventional
+            loads:
+              B-0401: {cargo: Dairy, pallets: 5}
+            stops:
+              - id: ST-107-1
+                place: {name: Kanazawa depot, lngLat: [136.656, 36.578]}
+                arrivesAt: '2026-12-12T04:50:00Z'
+                departsAt: '2026-12-12T05:00:00Z'
+                actions: [{type: load, bookingId: B-0401}]
+              - id: ST-107-2
+                place: {name: Nagaoka, lngLat: [138.851, 37.446]}
+                arrivesAt: '2026-12-12T08:30:00Z'
+                departsAt: '2026-12-12T08:40:00Z'
+                actions: [{type: unload, bookingId: B-0401}]
+                incomingLeg: {distanceMeters: 248000, travelSeconds: 12600}
+    WaypointSchedule:
+      summary: Pick up peaches en route and unload auto parts before the final delivery
+      value:
+        revision: 7
+        trips:
+          - id: T-112
+            method: waypoint
+            loads:
+              B-0412: {cargo: Auto parts, pallets: 2}
+              B-0467: {cargo: Peaches, pallets: 1}
+            stops:
+              - id: ST-112-1
+                place: {name: Kanazawa depot, lngLat: [136.656, 36.578]}
+                arrivesAt: '2026-12-12T05:50:00Z'
+                departsAt: '2026-12-12T06:00:00Z'
+                actions: [{type: load, bookingId: B-0412}]
+              - id: ST-112-2
+                place: {name: Hakusan base, lngLat: [137.341, 36.765]}
+                arrivesAt: '2026-12-12T06:55:00Z'
+                departsAt: '2026-12-12T07:05:00Z'
+                actions: [{type: load, bookingId: B-0467}]
+                incomingLeg: {distanceMeters: 71000, travelSeconds: 3300}
+              - id: ST-112-3
+                place: {name: Nagaoka, lngLat: [138.851, 37.446]}
+                arrivesAt: '2026-12-12T09:45:00Z'
+                departsAt: '2026-12-12T09:55:00Z'
+                actions: [{type: unload, bookingId: B-0412}]
+                incomingLeg: {distanceMeters: 181000, travelSeconds: 9600}
+              - id: ST-112-4
+                place: {name: Niigata market, lngLat: [139.036, 37.916]}
+                arrivesAt: '2026-12-12T10:50:00Z'
+                departsAt: '2026-12-12T11:00:00Z'
+                actions: [{type: unload, bookingId: B-0467}]
+                incomingLeg: {distanceMeters: 65000, travelSeconds: 3300}
