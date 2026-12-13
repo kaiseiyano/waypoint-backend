@@ -1,8 +1,24 @@
 # Waypoint delivery API
 
-Local Rust service implementing the eight operations in [`openapi.yaml`](openapi.yaml). It runs on loopback with a built-in planner. No database installation, external routing service or API key is required.
+Local Rust service implementing the eight operations in [`openapi.yaml`](openapi.yaml). It runs on loopback with a built-in planner. Use Supabase for real sign-in or run the offline demo without an API key.
 
 ## Run locally
+
+### Supabase sign-in
+
+Copy [`.env.example`](.env.example) to `.env` in this directory. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` to the frontend's `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` values. Use the project root URL and a public `sb_publishable_...` key. HTTPS is required outside loopback. Shell variables take precedence over `.env`. A partial or blank configuration stops startup.
+
+Run `cargo run --locked` and check that the startup line says `Supabase auth`. Set the frontend's `VITE_API_URL=http://127.0.0.1:8080/api/v1`, start the frontend, sign in and choose a role on `/welcome`. This uses the existing `user_access` table, row-level security and `choose_role` function from the frontend's Supabase migration.
+
+On each request the backend [verifies the bearer with Supabase Auth](https://supabase.com/docs/guides/auth/jwts#verifying-with-a-shared-secret-signing-key) at `/auth/v1/user`. It reads the verified user's `user_access` row with the same bearer and publishable key. The first `driver` or `shipper` in `roles` determines access, just as in the frontend. Demo tokens are disabled in this mode.
+
+An existing `driver_id` or `shipper_id` for that role selects the linked account. Otherwise the backend uses `user:<verified UUID>` for the user's own records. New users need no manual setup. Changing a link switches which records the user sees and leaves the previous records in place.
+
+An invalid or expired bearer returns 401. A missing access row, no supported role or the wrong role returns 403. If verification is unavailable the API returns 503.
+
+### Offline demo
+
+Omit both Supabase settings from the shell and backend `.env`. Leave both Supabase settings empty in the frontend to use mock sign-in.
 
 From this directory with a current stable Rust toolchain, run
 
@@ -16,11 +32,15 @@ The base URL is `http://127.0.0.1:8080/api/v1`. Try a request in a second termin
 curl -H 'Authorization: Bearer driver-demo' http://127.0.0.1:8080/api/v1/drivers/me/schedule
 ```
 
-A new driver gets `{"revision":0,"trips":[]}`. Stop the service with Ctrl+C. The service saves changes to `data/waypoint.json` using atomic file replacement. Use one process per data file. The default data directory is ignored by Git.
+A new driver gets `{"revision":0,"trips":[]}`. Stop the service with Ctrl+C.
+
+### Delivery data
+
+The planner saves deliveries locally using atomic file replacement. The defaults are `data/supabase.json` for Supabase and `data/waypoint.json` for the demo. Use a separate `WAYPOINT_DATA` path per project and one process per file. The backend checks the saved project before opening a file. Older files belong to the demo. Git ignores the default data directory.
 
 ### Try both delivery methods
 
-Start a separate demo on port 8081. This freezes the clock before the example shifts and gives the demo its own fresh data file.
+In offline demo mode, start a separate server on port 8081. This freezes the clock before the example shifts and gives the demo its own fresh data file.
 
 ```sh
 WAYPOINT_PORT=8081 WAYPOINT_NOW=2026-12-12T04:00:00Z \
@@ -37,7 +57,7 @@ The script registers a truck and a warehouse, then prints the driver's schedule 
 
 ## Frontend integration
 
-The local tokens in [`local.json`](local.json) are `shipper-demo`, `shipper-2`, `driver-demo` and `driver-2`. These are public development credentials for simulated data. Browser requests from localhost and loopback origins are enabled. Set `WAYPOINT_CONFIG` to another JSON file to use different accounts or traffic conditions.
+The local tokens in [`local.json`](local.json) are `shipper-demo`, `shipper-2`, `driver-demo` and `driver-2`. These are public credentials for the offline demo only. Browser requests from localhost and loopback origins are enabled. Set `WAYPOINT_CONFIG` to another JSON file to use different demo accounts or traffic conditions. In Supabase mode the `accounts` field is optional and ignored.
 
 Send JSON under `/api/v1` with `Authorization: Bearer <access_token>`. The token identifies the shipper or driver. Each account can only access its own records.
 

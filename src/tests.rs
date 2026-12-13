@@ -1,4 +1,4 @@
-use super::{api, model::parse_time, spatial};
+use super::{Config, api, auth::Auth, model::parse_time, spatial};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -9,6 +9,8 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+mod supabase;
+
 const SHIPPER: &str = "shipper-demo";
 const DRIVER: &str = "driver-demo";
 const ME: &str = "/drivers/me";
@@ -18,12 +20,12 @@ const START: &str = "2026-12-12T05:00:00Z";
 const END: &str = "2026-12-12T13:00:00Z";
 
 fn server(dir: &TempDir, now: &str, conditions: Value) -> Router {
-    let mut config: Value = serde_json::from_str(include_str!("../local.json")).unwrap();
-    config["conditions"] = conditions;
+    let config: Config = serde_json::from_str(include_str!("../local.json")).unwrap();
     api::router(
         dir.path().join("db.json"),
-        serde_json::from_value(config).unwrap(),
+        serde_json::from_value(conditions).unwrap(),
         Some(parse_time(now).unwrap()),
+        Auth::new(config.accounts, None, None).unwrap(),
     )
     .unwrap()
 }

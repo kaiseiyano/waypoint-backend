@@ -297,6 +297,10 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+      description: |
+        Send the Supabase access token. The API verifies the user and reads
+        their role and account link from user_access on each request.
+        Offline demo servers accept local demo tokens only.
   responses:
     NotFound:
       description: No such record for this account.
@@ -318,7 +322,7 @@ components:
           schema:
             $ref: '#/components/schemas/ApiError'
     Forbidden:
-      description: This role cannot use the operation.
+      description: The caller has no supported role or cannot use this operation.
       content:
         application/json:
           schema:
